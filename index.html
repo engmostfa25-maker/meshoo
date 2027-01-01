@@ -90,7 +90,7 @@
   var H = 200;             // world height in game units
   var GROUND = 168;        // y of the ground line
   var GRAV = 0.55;         // gravity per frame at 60fps
-  var JUMP_V = -9.9;       // jump impulse (apex ~89 units)
+  var JUMP_V = -10.4;      // jump impulse (apex ~98 units, ~10% higher than before)
 
   var CHAR_H = 76;         // character height in world units
   var CHAR_RATIO = 0.625;  // sprite width / height (run strip cell)
@@ -99,10 +99,11 @@
   var FOE_H = 64;          // obstacle height in world units (shorter than the runner)
   var FOE_RATIO = 0.7231;  // attack strip cell width / height
   var FOE_W = FOE_H * FOE_RATIO;
-  var FLY_H = 56;          // flying obstacle height in world units
+  var FLY_H = 70;          // flying obstacle height in world units
   var FLY_RATIO = 1.1792;  // fly-strip cell width / height
   var FLY_W = FLY_H * FLY_RATIO;
-  var FLY_GAP = 50;        // clear space under him: a ducking runner fits, a jump does not
+  var FLY_GAP = 46;        // clear space under him: a ducking runner fits, a jump does not
+  var FLY_SLOW = 0.75;     // he drifts slower than the ground obstacle
   var FLY_FRAMES = 5;
   var CHAR_X = 32;
 
@@ -161,7 +162,7 @@
     dashes: [],
     stars: [],
     lines: [],
-    nextSpawn: 700
+    nextSpawn: 1100
   };
 
   var dino = {
@@ -228,13 +229,13 @@
   function reset() {
     G.state = 'ready';
     G.time = 0;
-    G.speed = 7;
+    G.speed = 4.55;          // 35% slower start
     G.distance = 0;
     G.score = 0;
     G.night = false;
     G.nextNight = 700;
     G.obstacles = [];
-    G.nextSpawn = 700;
+    G.nextSpawn = 1100;      // first obstacle after about 4 seconds
     dino.y = GROUND - CHAR_H;
     dino.vy = 0;
     dino.h = CHAR_H;
@@ -324,8 +325,8 @@
   function onMove(y) {
     if (!pointerDown || G.state !== 'play') return;
     var dy = y - startY;
-    if (dy > 26 && !swiped) { swiped = true; setDuck(true); }
-    if (swiped && dy < 12) { swiped = false; setDuck(false); }
+    if (dy > 14 && !swiped) { swiped = true; setDuck(true); }   // answers a short swipe
+    if (swiped && dy < 6) { swiped = false; setDuck(false); }
   }
 
   function onUp() {
@@ -352,8 +353,8 @@
     var r = Math.random();
     var o;
     // the flyer shows up after 180 points, and never while a ground obstacle is on screen
-    if (G.score >= 180 && G.obstacles.length === 0 && r < 0.45) {
-      o = { type: 'bird', x: W + 12, y: GROUND - FLY_GAP - FLY_H, w: FLY_W, h: FLY_H, flap: 0 };
+    if (G.score >= 300 && G.obstacles.length === 0 && r < 0.45) {
+      o = { type: 'bird', x: W + 12, y: GROUND - FLY_GAP - FLY_H, w: FLY_W, h: FLY_H, flap: 0, speedMul: FLY_SLOW };
     } else {
       o = { type: 'foe', x: W + 8, y: GROUND - FOE_H, w: FOE_W, h: FOE_H };
     }
@@ -361,15 +362,17 @@
   }
 
   function box(o) {
-    // his body only, not the cape or the trailing legs
-    if (o.type === 'bird') return { x: o.x + o.w * 0.18, y: o.y + o.h * 0.18, w: o.w * 0.64, h: o.h * 0.64 };
+    // his body only, not the cape or the trailing legs; 22% off each side so edges never kill
+    if (o.type === 'bird') return { x: o.x + o.w * 0.32, y: o.y + o.h * 0.05, w: o.w * 0.36, h: o.h * 0.90 };
     // only his body counts, not the stick, so the jump stays fair
-    return { x: o.x + o.w * 0.30, y: o.y + 2, w: o.w * 0.42, h: o.h - 2 };
+    var bw = (o.w * 0.42), bh = (o.h - 2);
+    return { x: o.x + o.w * 0.30 + bw * 0.22, y: o.y + 2 + bh * 0.10, w: bw * 0.56, h: bh * 0.80 };
   }
 
   function dinoBox() {
-    if (dino.ducking) return { x: dino.x + 5, y: dino.y + 5, w: 28, h: 39 };
-    return { x: dino.x + 9, y: dino.y + 4, w: 20, h: 70 };
+    // 22% off each side horizontally and 10% vertically: the edges are forgiving, the body is not
+    if (dino.ducking) return { x: dino.x + 5 + 28 * 0.22, y: dino.y + 5 + 39 * 0.10, w: 28 * 0.56, h: 39 * 0.80 };
+    return { x: dino.x + 9 + 20 * 0.22, y: dino.y + 4 + 70 * 0.10, w: 20 * 0.56, h: 70 * 0.80 };
   }
 
   function hits(a, b) {
@@ -401,7 +404,7 @@
       return;
     }
 
-    G.speed = Math.min(G.maxSpeed, G.speed + 0.0016 * dt);
+    G.speed = Math.min(G.maxSpeed, G.speed + 0.0010 * dt);   // half the old acceleration
     G.distance += G.speed * dt;
     G.score = Math.floor(G.distance / 11);
     if (G.score > G.hi) G.hi = G.score;
@@ -455,13 +458,13 @@
     if (G.distance >= G.nextSpawn) {
       // never let two obstacles sit closer than a visible gap, measured from the sprite width
       var widest = Math.max(FOE_W, 44);
-      var minGap = widest * 2.4 + G.speed * 7;
+      var minGap = widest * 3.7 + G.speed * 9.8;    // about 40% more open ground than before
       var last = G.obstacles.length ? G.obstacles[G.obstacles.length - 1] : null;
       var roomy = !last || (W - (last.x + last.w)) >= minGap;
       var oneAtATime = G.score < 60 ? G.obstacles.length === 0 : true;
       if (roomy && oneAtATime) {
         spawn();
-        G.nextSpawn = G.distance + minGap + 30 + Math.random() * 90 + G.speed * 4;
+        G.nextSpawn = G.distance + minGap + 42 + Math.random() * 126 + G.speed * 5.6;
       } else {
         G.nextSpawn = G.distance + 20;
       }
@@ -470,7 +473,7 @@
     var db = dinoBox();
     for (var k = G.obstacles.length - 1; k >= 0; k--) {
       var o = G.obstacles[k];
-      o.x -= G.speed * dt;
+      o.x -= G.speed * (o.speedMul || 1) * dt;
       if (o.type === 'foe') o.y = GROUND - o.h;  // stay on the ground if the screen resizes
       if (o.type === 'bird') o.flap += dt * 0.22;
       if (o.x + o.w < -20) { G.obstacles.splice(k, 1); continue; }

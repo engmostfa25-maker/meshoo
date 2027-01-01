@@ -93,9 +93,12 @@
   var JUMP_V = -9.9;       // jump impulse (apex ~89 units)
 
   var CHAR_H = 76;         // character height in world units
-  var CHAR_RATIO = 0.509;  // sprite width / height
+  var CHAR_RATIO = 0.625;  // sprite width / height (run strip cell)
   var CHAR_W = CHAR_H * CHAR_RATIO;
   var DUCK_H = 46;
+  var FOE_H = 64;          // obstacle height in world units (shorter than the runner)
+  var FOE_RATIO = 0.7231;  // attack strip cell width / height
+  var FOE_W = FOE_H * FOE_RATIO;
   var CHAR_X = 32;
 
   var THEME = {
@@ -117,10 +120,22 @@
   }
 
   var sprite = null;
+  var runStrip = null, runReady = false, runPhase = 0;
+  var RUN_FRAMES = 6, FOE_FRAMES = 4;
+  var foeStrip = null, foeStripNight = null;
   function loadSprite() {
     var img = new Image();
     img.onload = function () { sprite = img; };
     img.src = 'char.png';
+    runStrip = new Image(); runStrip.onload = function () { runReady = true; }; runStrip.src = 'run-strip.png';
+  }
+
+  // the obstacle: a stick-wielding character, grayscale by day and inverted
+  // at night so he keeps the game's black-and-white look
+  var foe = null, foeNight = null;
+  function loadFoe() {
+    var a = new Image(); a.onload = function () { foe = a; foeStrip = a; }; a.src = 'foe-strip.png';
+    var b = new Image(); b.onload = function () { foeNight = b; foeStripNight = b; }; b.src = 'foe-strip-night.png';
   }
 
   var G = {
@@ -331,19 +346,16 @@
     if (G.score > 130 && r < 0.3) {
       var heights = [GROUND - 128, GROUND - 72, GROUND - 34];
       o = { type: 'bird', x: W + 12, y: heights[(Math.random() * heights.length) | 0], w: 44, h: 28, flap: 0 };
-    } else if (r < 0.66) {
-      var n = 1 + ((Math.random() * 3) | 0);
-      o = { type: 'cactus', x: W + 8, y: GROUND - 42, w: n * 16, h: 42, n: n, big: false };
     } else {
-      var m = 1 + ((Math.random() * 2) | 0);
-      o = { type: 'cactus', x: W + 8, y: GROUND - 58, w: m * 22, h: 58, n: m, big: true };
+      o = { type: 'foe', x: W + 8, y: GROUND - FOE_H, w: FOE_W, h: FOE_H };
     }
     G.obstacles.push(o);
   }
 
   function box(o) {
     if (o.type === 'bird') return { x: o.x + 4, y: o.y + 6, w: o.w - 10, h: o.h - 12 };
-    return { x: o.x + 3, y: o.y + 4, w: o.w - 6, h: o.h - 4 };
+    // only his body counts, not the stick, so the jump stays fair
+    return { x: o.x + o.w * 0.30, y: o.y + 2, w: o.w * 0.42, h: o.h - 2 };
   }
 
   function dinoBox() {
@@ -392,6 +404,7 @@
 
     // panic: fast, short, jittery
     dino.legPhase += dt * (0.8 + G.speed * 0.11);
+    runPhase += dt * (0.10 + G.speed * 0.013);
     if (Math.random() < 0.35) dino.tremble = (Math.random() - 0.5) * 2.6;
 
     if (!dino.onGround) {
@@ -440,6 +453,7 @@
     for (var k = G.obstacles.length - 1; k >= 0; k--) {
       var o = G.obstacles[k];
       o.x -= G.speed * dt;
+      if (o.type === 'foe') o.y = GROUND - o.h;  // stay on the ground if the screen resizes
       if (o.type === 'bird') o.flap += dt * 0.22;
       if (o.x + o.w < -20) { G.obstacles.splice(k, 1); continue; }
       if (hits(db, box(o))) die();
@@ -523,7 +537,11 @@
     ctx.translate(cx + shake, feetY + bob);
     ctx.rotate(tilt);
     ctx.scale(sx, sy);
-    if (sprite) {
+    if (runReady) {
+      var cellW = runStrip.width / RUN_FRAMES, cellH = runStrip.height;
+      var f = dino.onGround ? (Math.floor(runPhase) % RUN_FRAMES) : 2;
+      ctx.drawImage(runStrip, f * cellW, 0, cellW, cellH, -CHAR_W / 2, -CHAR_H, CHAR_W, CHAR_H);
+    } else if (sprite) {
       ctx.drawImage(sprite, -CHAR_W / 2, -CHAR_H, CHAR_W, CHAR_H);
     } else {
       ctx.fillStyle = '#e07a72';
@@ -535,19 +553,18 @@
 
   }
 
-  function drawCactus(o, th) {
-    ctx.fillStyle = th.ink;
-    var slot = o.w / o.n;
-    var sw = o.big ? 11 : 8;
-    for (var i = 0; i < o.n; i++) {
-      var cx = o.x + i * slot + slot / 2;
-      rr(cx - sw / 2, o.y + 4, sw, o.h - 4, sw / 2);
-      var armY = o.y + o.h * 0.34;
-      var armH = o.h * 0.26;
-      rr(cx - sw / 2 - 5, armY + armH - 4, 5, 4, 1.6);
-      rr(cx - sw / 2 - 5, armY, 4.4, armH + 1, 2);
-      rr(cx + sw / 2, armY + armH + 2, 5, 4, 1.6);
-      rr(cx + sw / 2 + 0.6, armY + 3, 4.4, armH + 1, 2);
+  function drawFoe(o, th) {
+    var strip = G.night ? (foeStripNight || foeStrip) : foeStrip;
+    if (strip && strip.width) {
+      var cw = strip.width / FOE_FRAMES, ch = strip.height;
+      var f = Math.floor(G.time * (5 + G.speed * 0.35)) % FOE_FRAMES;
+      ctx.drawImage(strip, f * cw, 0, cw, ch, o.x, o.y, o.w, o.h);
+    } else if (foe) {
+      var img = G.night ? (foeNight || foe) : foe;
+      ctx.drawImage(img, o.x, o.y, o.w, o.h);
+    } else {
+      ctx.fillStyle = th.ink;
+      rr(o.x + o.w * 0.3, o.y, o.w * 0.4, o.h, 4);
     }
   }
 
@@ -636,7 +653,7 @@
     for (var i = 0; i < G.obstacles.length; i++) {
       var o = G.obstacles[i];
       if (o.type === 'bird') drawBird(o, th);
-      else drawCactus(o, th);
+      else drawFoe(o, th);
     }
 
     drawCharacter(th);
@@ -695,7 +712,9 @@
     hi: function () { return G.hi; },
     speed: function () { return G.speed; },
     night: function () { return G.night; },
-    spriteReady: function () { return !!sprite; },
+    spriteReady: function () { return !!sprite && runReady; },
+    runFrame: function () { return Math.floor(runPhase) % RUN_FRAMES; },
+    foeReady: function () { return !!(foeStrip && foeStripNight); },
     lineCount: function () { return G.lines.length; },
     tremble: function () { return dino.tremble; },
     dino: function () {
@@ -712,8 +731,8 @@
       for (var i = 0; i < (n || 1); i++) update(1);
       draw();
     },
-    spawnCactus: function (x) {
-      G.obstacles.push({ type: 'cactus', x: (typeof x === 'number' ? x : W + 8), y: GROUND - 42, w: 16, h: 42, n: 1, big: false });
+    spawnFoe: function (x) {
+      G.obstacles.push({ type: 'foe', x: (typeof x === 'number' ? x : W + 8), y: GROUND - FOE_H, w: FOE_W, h: FOE_H });
     }
   };
 
@@ -721,6 +740,7 @@
   reset();
   syncUI();
   loadSprite();
+  loadFoe();
   draw();
   requestAnimationFrame(frame);
 })();

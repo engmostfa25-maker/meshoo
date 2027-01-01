@@ -1,0 +1,707 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<meta name="theme-color" content="#ffffff" />
+<meta name="description" content="نطّط ميشو — لعبة عدّاء لا نهائي: انطّ فوق الصبار وانحني تحت الطيور." />
+<title>نطّط ميشو</title>
+<link rel="icon" href="char.png" />
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%; overflow: hidden;
+    background: #ffffff;
+    font-family: "Noto Kufi Arabic", "Noto Sans Arabic", "Segoe UI", Tahoma, system-ui, sans-serif;
+    -webkit-user-select: none; user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: none; overscroll-behavior: none;
+    transition: background-color .35s ease;
+  }
+  body.night { background: #141414; }
+  #game { display: block; width: 100%; height: 100%; }
+
+  #ui { position: fixed; inset: 0; display: grid; place-items: center; pointer-events: none; padding: 12px; }
+  .panel { text-align: center; direction: rtl; max-width: 92vw; }
+  .panel[hidden] { display: none; }
+
+  .portrait {
+    height: min(132px, 22vh); width: auto; display: block; margin: 0 auto 6px;
+    filter: drop-shadow(0 4px 6px rgba(0,0,0,.10));
+    animation: hop .9s ease-in-out infinite;
+  }
+  .portrait.small { height: min(96px, 16vh); animation-duration: 1.4s; }
+  @keyframes hop {
+    0%, 100% { transform: translateY(0); }
+    50% { transform: translateY(-4px); }
+  }
+  @media (prefers-reduced-motion: reduce) { .portrait { animation: none; } }
+
+  .logo {
+    font-size: clamp(26px, 7.6vw, 46px);
+    line-height: 1.15; margin: 0 0 8px; color: #212121;
+    font-weight: 800; letter-spacing: -0.5px;
+  }
+  .over-title {
+    font-size: clamp(20px, 5.4vw, 30px); margin: 0 0 10px; color: #212121; font-weight: 800;
+  }
+  .line { font-size: clamp(12px, 3.4vw, 16px); margin: 4px 0; color: #212121; }
+  .dim { color: #9d9d9d; }
+  .num { font-weight: 800; font-variant-numeric: tabular-nums; }
+
+  body.night .logo, body.night .over-title, body.night .line { color: #f4f4f4; }
+  body.night .dim { color: #7c7c7c; }
+
+  .sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+        overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+</style>
+</head>
+<body>
+<canvas id="game" role="img" aria-label="نطّط ميشو: عدّاء لا نهائي. انطّ فوق الصبار وانحني تحت الطيور."></canvas>
+
+<div id="ui">
+  <section class="panel" id="start">
+    <img class="portrait" src="char.png" alt="ميشو" />
+    <h1 class="logo">نطّط ميشو</h1>
+    <p class="line">المس الشاشة أو اضغط مسافة عشان تنطّ</p>
+    <p class="line dim">اسحب لتحت أو اضغط ↓ عشان تنحني</p>
+  </section>
+  <section class="panel" id="over" hidden>
+    <img class="portrait small" src="char.png" alt="" />
+    <h2 class="over-title">خلصت الجولة</h2>
+    <p class="line">نتيجتك <span class="num" id="final">0</span></p>
+    <p class="line dim">أعلى نتيجة <span class="num" id="best">0</span></p>
+    <p class="line dim">المس عشان تلعب تاني</p>
+  </section>
+</div>
+
+<p class="sr">نطّط ميشو. اضغط مسافة أو المس الشاشة للنطة، واضغط السهم لتحت أو اسحب لتحت للانحناء. بعد الخسارة المس عشان تلعب تاني.</p>
+
+<script>
+(function () {
+  'use strict';
+
+  var canvas = document.getElementById('game');
+  var ctx = canvas.getContext('2d');
+
+  var W = 340;             // world width in game units
+  var H = 200;             // world height in game units
+  var GROUND = 168;        // y of the ground line
+  var GRAV = 0.55;         // gravity per frame at 60fps
+  var JUMP_V = -9.9;       // jump impulse (apex ~89 units)
+
+  var CHAR_H = 76;         // character height in world units
+  var CHAR_RATIO = 0.509;  // sprite width / height
+  var CHAR_W = CHAR_H * CHAR_RATIO;
+  var DUCK_H = 46;
+  var CHAR_X = 32;
+
+  var THEME = {
+    day:   { bg: '#ffffff', ink: '#212121', soft: '#c9c9c9' },
+    night: { bg: '#141414', ink: '#f4f4f4', soft: '#4c4c4c' }
+  };
+
+  var dpr = 1, scale = 1, offX = 0, offY = 0;
+  var noCollide = false;   // test hook only
+
+  var STORE_KEY = 'meshoo.hi';
+
+  function readHi() {
+    try { var v = parseInt(window.localStorage.getItem(STORE_KEY), 10); return isFinite(v) && v > 0 ? v : 0; }
+    catch (e) { return 0; }
+  }
+  function saveHi(v) {
+    try { window.localStorage.setItem(STORE_KEY, String(v)); } catch (e) {}
+  }
+
+  var sprite = null;
+  function loadSprite() {
+    var img = new Image();
+    img.onload = function () { sprite = img; };
+    img.src = 'char.png';
+  }
+
+  var G = {
+    state: 'ready',      // ready | play | over
+    time: 0,             // seconds
+    speed: 7,
+    maxSpeed: 16,
+    distance: 0,
+    score: 0,
+    hi: readHi(),
+    night: false,
+    nextNight: 700,
+    obstacles: [],
+    clouds: [],
+    dashes: [],
+    stars: [],
+    lines: [],
+    nextSpawn: 700
+  };
+
+  var dino = {
+    x: CHAR_X,
+    y: GROUND - CHAR_H,
+    vy: 0,
+    w: CHAR_W,
+    h: CHAR_H,
+    ducking: false,
+    onGround: true,
+    legPhase: 0,
+    squash: 1,
+    tremble: 0
+  };
+
+  /* ---------------------------------------------------------------- *
+   * Layout
+   * ---------------------------------------------------------------- */
+
+  function fit() {
+    dpr = Math.min(window.devicePixelRatio || 1, 3);
+    var cssW = window.innerWidth || document.documentElement.clientWidth || 340;
+    var cssH = window.innerHeight || document.documentElement.clientHeight || 200;
+    canvas.width = Math.max(1, Math.round(cssW * dpr));
+    canvas.height = Math.max(1, Math.round(cssH * dpr));
+    scale = canvas.width / W;
+    var byHeight = (canvas.height * 0.94) / H;
+    if (scale > byHeight) scale = byHeight;
+    offX = Math.round((canvas.width - W * scale) / 2);
+    offY = Math.round((canvas.height - H * scale) / 2);
+  }
+
+  /* ---------------------------------------------------------------- *
+   * World seeding
+   * ---------------------------------------------------------------- */
+
+  function seed() {
+    G.clouds = [];
+    for (var i = 0; i < 3; i++) {
+      G.clouds.push({ x: 40 + Math.random() * (W - 40), y: 44 + Math.random() * 46, s: 0.7 + Math.random() * 0.7 });
+    }
+    G.dashes = [];
+    for (var j = 0; j < 26; j++) {
+      G.dashes.push({ x: Math.random() * W, y: GROUND + 5 + Math.random() * 5, w: 3 + Math.random() * 7 });
+    }
+    G.stars = [];
+    for (var k = 0; k < 18; k++) {
+      G.stars.push({ x: Math.random() * W, y: 8 + Math.random() * 66, r: Math.random() < 0.3 ? 1.6 : 1 });
+    }
+    G.lines = [];
+  }
+
+  function reset() {
+    G.state = 'ready';
+    G.time = 0;
+    G.speed = 7;
+    G.distance = 0;
+    G.score = 0;
+    G.night = false;
+    G.nextNight = 700;
+    G.obstacles = [];
+    G.nextSpawn = 700;
+    dino.y = GROUND - CHAR_H;
+    dino.vy = 0;
+    dino.h = CHAR_H;
+    dino.ducking = false;
+    dino.onGround = true;
+    dino.squash = 1;
+    dino.tremble = 0;
+    document.body.classList.remove('night');
+    seed();
+  }
+
+  /* ---------------------------------------------------------------- *
+   * UI screens
+   * ---------------------------------------------------------------- */
+
+  var uiStart = document.getElementById('start');
+  var uiOver = document.getElementById('over');
+  var uiFinal = document.getElementById('final');
+  var uiBest = document.getElementById('best');
+
+  function syncUI() {
+    uiStart.hidden = G.state !== 'ready';
+    uiOver.hidden = G.state !== 'over';
+    if (G.state === 'over') {
+      uiFinal.textContent = String(G.score);
+      uiBest.textContent = String(G.hi);
+    }
+    document.body.classList.toggle('night', G.night && G.state === 'play');
+  }
+
+  /* ---------------------------------------------------------------- *
+   * Input
+   * ---------------------------------------------------------------- */
+
+  function jump() {
+    if (G.state === 'ready' || G.state === 'over') { start(); return; }
+    if (dino.onGround) {
+      dino.vy = JUMP_V;
+      dino.onGround = false;
+      dino.ducking = false;
+      dino.h = CHAR_H;
+    }
+  }
+
+  function setDuck(on) {
+    if (G.state !== 'play') return;
+    dino.ducking = !!on;
+    if (dino.ducking) {
+      if (dino.onGround) { dino.h = DUCK_H; dino.y = GROUND - dino.h; }
+      else if (dino.vy < 7) { dino.vy += 3.6; }   // quick drop
+    } else if (dino.onGround) {
+      dino.h = CHAR_H;
+      dino.y = GROUND - dino.h;
+    }
+  }
+
+  function start() {
+    reset();
+    G.state = 'play';
+    syncUI();
+  }
+
+  window.addEventListener('keydown', function (e) {
+    var k = e.key;
+    if (k === ' ' || k === 'Spacebar' || k === 'ArrowUp' || k === 'Up' || k === 'w' || k === 'W' || k === 'Enter') {
+      e.preventDefault();
+      jump();
+    } else if (k === 'ArrowDown' || k === 'Down' || k === 's' || k === 'S') {
+      e.preventDefault();
+      setDuck(true);
+    }
+  }, { passive: false });
+
+  window.addEventListener('keyup', function (e) {
+    var k = e.key;
+    if (k === 'ArrowDown' || k === 'Down' || k === 's' || k === 'S') setDuck(false);
+  });
+
+  var pointerDown = false, startY = 0, swiped = false;
+
+  function onDown(y) {
+    pointerDown = true; swiped = false; startY = y;
+    if (G.state === 'play') jump();
+    else start();
+  }
+
+  function onMove(y) {
+    if (!pointerDown || G.state !== 'play') return;
+    var dy = y - startY;
+    if (dy > 26 && !swiped) { swiped = true; setDuck(true); }
+    if (swiped && dy < 12) { swiped = false; setDuck(false); }
+  }
+
+  function onUp() {
+    pointerDown = false;
+    if (swiped) { swiped = false; setDuck(false); }
+  }
+
+  canvas.addEventListener('pointerdown', function (e) {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault();
+    onDown(e.clientY);
+  }, { passive: false });
+  canvas.addEventListener('pointermove', function (e) { onMove(e.clientY); }, { passive: true });
+  canvas.addEventListener('pointerup', onUp, { passive: true });
+  canvas.addEventListener('pointercancel', onUp, { passive: true });
+  canvas.addEventListener('pointerleave', onUp, { passive: true });
+  canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+
+  /* ---------------------------------------------------------------- *
+   * Obstacles
+   * ---------------------------------------------------------------- */
+
+  function spawn() {
+    var r = Math.random();
+    var o;
+    if (G.score > 130 && r < 0.3) {
+      var heights = [GROUND - 128, GROUND - 72, GROUND - 34];
+      o = { type: 'bird', x: W + 12, y: heights[(Math.random() * heights.length) | 0], w: 44, h: 28, flap: 0 };
+    } else if (r < 0.66) {
+      var n = 1 + ((Math.random() * 3) | 0);
+      o = { type: 'cactus', x: W + 8, y: GROUND - 42, w: n * 16, h: 42, n: n, big: false };
+    } else {
+      var m = 1 + ((Math.random() * 2) | 0);
+      o = { type: 'cactus', x: W + 8, y: GROUND - 58, w: m * 22, h: 58, n: m, big: true };
+    }
+    G.obstacles.push(o);
+  }
+
+  function box(o) {
+    if (o.type === 'bird') return { x: o.x + 4, y: o.y + 6, w: o.w - 10, h: o.h - 12 };
+    return { x: o.x + 3, y: o.y + 4, w: o.w - 6, h: o.h - 4 };
+  }
+
+  function dinoBox() {
+    if (dino.ducking) return { x: dino.x + 5, y: dino.y + 5, w: 28, h: 39 };
+    return { x: dino.x + 9, y: dino.y + 4, w: 20, h: 70 };
+  }
+
+  function hits(a, b) {
+    return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+  }
+
+  /* ---------------------------------------------------------------- *
+   * Update
+   * ---------------------------------------------------------------- */
+
+  function update(dt) {
+    G.time += dt / 60;
+
+    var amb = (G.state === 'play' ? G.speed : 3) * dt;
+    for (var i = 0; i < G.clouds.length; i++) {
+      var c = G.clouds[i];
+      c.x -= amb * 0.22 * c.s;
+      if (c.x < -50) { c.x = W + 20 + Math.random() * 60; c.y = 44 + Math.random() * 46; }
+    }
+    for (var d = 0; d < G.dashes.length; d++) {
+      var g = G.dashes[d];
+      g.x -= amb;
+      if (g.x < -12) { g.x = W + Math.random() * 40; g.y = GROUND + 5 + Math.random() * 5; }
+    }
+
+    if (G.state !== 'play') {
+      dino.squash += (1 - dino.squash) * 0.2 * dt;
+      G.lines.length = 0;
+      return;
+    }
+
+    G.speed = Math.min(G.maxSpeed, G.speed + 0.0016 * dt);
+    G.distance += G.speed * dt;
+    G.score = Math.floor(G.distance / 11);
+    if (G.score > G.hi) G.hi = G.score;
+    if (G.score >= G.nextNight) {
+      G.night = !G.night;
+      G.nextNight = G.score + 700;
+      document.body.classList.toggle('night', G.night);
+    }
+
+    // panic: fast, short, jittery
+    dino.legPhase += dt * (0.8 + G.speed * 0.11);
+    if (Math.random() < 0.35) dino.tremble = (Math.random() - 0.5) * 2.6;
+
+    if (!dino.onGround) {
+      dino.vy += GRAV * dt;
+      dino.y += dino.vy * dt;
+      var floorY = GROUND - dino.h;
+      if (dino.y >= floorY) {
+        dino.y = floorY;
+        dino.vy = 0;
+        dino.onGround = true;
+        dino.squash = 0.8;
+        if (dino.ducking) { dino.h = DUCK_H; dino.y = GROUND - DUCK_H; }
+      }
+    } else if (dino.ducking) {
+      dino.h = DUCK_H;
+      dino.y = GROUND - DUCK_H;
+    } else {
+      dino.h = CHAR_H;
+      dino.y = GROUND - CHAR_H;
+    }
+    dino.squash += (1 - dino.squash) * Math.min(1, 0.18 * dt);
+
+    // speed streaks behind him
+    if (Math.random() < 0.5 && G.lines.length < 8) {
+      G.lines.push({
+        x: dino.x - 2 + Math.random() * 4,
+        y: dino.y + 8 + Math.random() * (dino.h - 16),
+        len: 6 + Math.random() * 10 + (G.speed - 7) * 1.6,
+        life: 18, max: 18
+      });
+    }
+    for (var l = G.lines.length - 1; l >= 0; l--) {
+      var ln = G.lines[l];
+      ln.x -= (G.speed * 1.15 + 2) * dt;
+      ln.life -= dt;
+      if (ln.life <= 0 || ln.x + ln.len < -10) G.lines.splice(l, 1);
+    }
+
+    if (G.distance >= G.nextSpawn) {
+      spawn();
+      var gap = 170 + Math.random() * 150 + G.speed * 15;
+      G.nextSpawn = G.distance + gap;
+    }
+
+    var db = dinoBox();
+    for (var k = G.obstacles.length - 1; k >= 0; k--) {
+      var o = G.obstacles[k];
+      o.x -= G.speed * dt;
+      if (o.type === 'bird') o.flap += dt * 0.22;
+      if (o.x + o.w < -20) { G.obstacles.splice(k, 1); continue; }
+      if (hits(db, box(o))) die();
+    }
+  }
+
+  function die() {
+    if (G.state !== 'play') return;
+    if (noCollide) return;
+    G.state = 'over';
+    if (G.score > G.hi) G.hi = G.score;
+    saveHi(G.hi);
+    syncUI();
+  }
+
+  /* ---------------------------------------------------------------- *
+   * Drawing
+   * ---------------------------------------------------------------- */
+
+  function rect(x, y, w, h) { ctx.fillRect(x, y, w, h); }
+
+  function rr(x, y, w, h, r) {
+    var rad = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    if (ctx.roundRect) {
+      ctx.roundRect(x, y, w, h, rad);
+    } else {
+      ctx.moveTo(x + rad, y);
+      ctx.arcTo(x + w, y, x + w, y + h, rad);
+      ctx.arcTo(x + w, y + h, x, y + h, rad);
+      ctx.arcTo(x, y + h, x, y, rad);
+      ctx.arcTo(x, y, x + w, y, rad);
+      ctx.closePath();
+    }
+    ctx.fill();
+  }
+
+  function drawCharacter(th) {
+    if (G.state !== 'play') return;
+
+    var cx = dino.x + dino.w / 2;
+    var feetY = dino.y + dino.h;
+    var baseSy = dino.h / CHAR_H;
+    var stretch = dino.onGround ? 1 : 1 + Math.min(0.18, Math.abs(dino.vy) * 0.012);
+    var sy = baseSy * stretch * dino.squash;
+    var sx = (1 / Math.sqrt(Math.max(0.4, sy))) * (baseSy < 1 ? 1.08 : 1);
+    var bob = dino.onGround
+      ? Math.sin(G.time * Math.PI * 2 * 5.4) * 0.95 * (baseSy < 1 ? 0.4 : 1)
+      : 0;
+    var tilt = dino.onGround
+      ? -0.075 + Math.sin(G.time * Math.PI * 2 * 5.4) * 0.012
+      : -0.03 + Math.max(-0.12, Math.min(0.12, dino.vy * 0.009));
+    var shake = dino.onGround ? dino.tremble : dino.tremble * 0.4;
+
+    // speed streaks behind him
+    ctx.strokeStyle = th.soft;
+    ctx.lineWidth = 1.3;
+    ctx.lineCap = 'round';
+    for (var l = 0; l < G.lines.length; l++) {
+      var ln = G.lines[l];
+      ctx.globalAlpha = 0.5 * (ln.life / ln.max);
+      ctx.beginPath();
+      ctx.moveTo(ln.x, ln.y);
+      ctx.lineTo(ln.x + ln.len, ln.y);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+
+    // contact shadow
+    var lift = Math.max(0, GROUND - feetY);
+    ctx.save();
+    ctx.globalAlpha = Math.max(0.07, 0.2 - lift * 0.0018);
+    ctx.fillStyle = th.ink;
+    ctx.beginPath();
+    ctx.ellipse(cx, GROUND + 1.6, CHAR_W * 0.42 * (1 - Math.min(0.5, lift / 150)), 2.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // the runner
+    ctx.save();
+    ctx.translate(cx + shake, feetY + bob);
+    ctx.rotate(tilt);
+    ctx.scale(sx, sy);
+    if (sprite) {
+      ctx.drawImage(sprite, -CHAR_W / 2, -CHAR_H, CHAR_W, CHAR_H);
+    } else {
+      ctx.fillStyle = '#e07a72';
+      rr(-CHAR_W / 2, -CHAR_H, CHAR_W, CHAR_H * 0.6, 4);
+      ctx.fillStyle = '#7fcbb4';
+      rr(-CHAR_W / 2, -CHAR_H * 0.4, CHAR_W, CHAR_H * 0.4, 3);
+    }
+    ctx.restore();
+
+  }
+
+  function drawCactus(o, th) {
+    ctx.fillStyle = th.ink;
+    var slot = o.w / o.n;
+    var sw = o.big ? 11 : 8;
+    for (var i = 0; i < o.n; i++) {
+      var cx = o.x + i * slot + slot / 2;
+      rr(cx - sw / 2, o.y + 4, sw, o.h - 4, sw / 2);
+      var armY = o.y + o.h * 0.34;
+      var armH = o.h * 0.26;
+      rr(cx - sw / 2 - 5, armY + armH - 4, 5, 4, 1.6);
+      rr(cx - sw / 2 - 5, armY, 4.4, armH + 1, 2);
+      rr(cx + sw / 2, armY + armH + 2, 5, 4, 1.6);
+      rr(cx + sw / 2 + 0.6, armY + 3, 4.4, armH + 1, 2);
+    }
+  }
+
+  function drawBird(o, th) {
+    ctx.fillStyle = th.ink;
+    var up = Math.sin(o.flap * 6) > 0;
+    var x = o.x, y = o.y;
+    rect(x + 12, y + 10, 22, 8);
+    rect(x + 32, y + 6, 10, 8);
+    rect(x + 40, y + 9, 5, 3);
+    rect(x + 6, y + 9, 8, 5);
+    if (up) {
+      rect(x + 14, y, 16, 8);
+      rect(x + 18, y + 6, 10, 5);
+    } else {
+      rect(x + 14, y + 16, 16, 8);
+      rect(x + 18, y + 12, 10, 5);
+    }
+    ctx.fillStyle = th.bg;
+    rect(x + 36, y + 8, 2, 2);
+    ctx.fillStyle = th.ink;
+  }
+
+  function pad(n, len) {
+    var s = String(n);
+    while (s.length < len) s = '0' + s;
+    return s;
+  }
+
+  function draw() {
+    var th = G.night ? THEME.night : THEME.day;
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = th.bg;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    ctx.setTransform(scale, 0, 0, scale, offX, offY);
+
+    if (G.night) {
+      ctx.fillStyle = th.soft;
+      for (var s = 0; s < G.stars.length; s++) {
+        var st = G.stars[s];
+        ctx.fillRect(st.x, st.y, st.r, st.r);
+      }
+      ctx.fillStyle = th.ink;
+      ctx.beginPath();
+      ctx.arc(W - 42, 50, 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = th.bg;
+      ctx.beginPath();
+      ctx.arc(W - 47, 46, 9, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = th.soft;
+      ctx.beginPath();
+      ctx.arc(W - 42, 50, 8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.fillStyle = th.soft;
+    for (var c = 0; c < G.clouds.length && G.state === 'play'; c++) {
+      var cl = G.clouds[c];
+      var w = 22 * cl.s, h = 5 * cl.s;
+      ctx.fillRect(cl.x, cl.y, w, h);
+      ctx.fillRect(cl.x + w * 0.2, cl.y - h * 0.9, w * 0.5, h * 0.9);
+      ctx.fillRect(cl.x + w * 0.55, cl.y - h * 0.5, w * 0.3, h * 0.5);
+    }
+
+    ctx.fillStyle = th.ink;
+    rect(0, GROUND, W, 2);
+    ctx.fillStyle = th.soft;
+    for (var d = 0; d < G.dashes.length; d++) {
+      var da = G.dashes[d];
+      ctx.fillRect(da.x, da.y, da.w, 1.4);
+    }
+
+    for (var i = 0; i < G.obstacles.length; i++) {
+      var o = G.obstacles[i];
+      if (o.type === 'bird') drawBird(o, th);
+      else drawCactus(o, th);
+    }
+
+    drawCharacter(th);
+
+    ctx.fillStyle = th.ink;
+    ctx.font = 'bold 11px ui-monospace, Menlo, Consolas, monospace';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'top';
+    ctx.direction = 'ltr';
+    var txt = pad(G.score, 5);
+    if (G.hi > 0) {
+      ctx.fillStyle = th.soft;
+      ctx.fillText('HI ' + pad(G.hi, 5), W - 10, 9);
+      ctx.fillStyle = th.ink;
+      ctx.fillText(txt, W - 10, 22);
+    } else {
+      ctx.fillText(txt, W - 10, 9);
+    }
+    ctx.textAlign = 'left';
+  }
+
+  /* ---------------------------------------------------------------- *
+   * Loop
+   * ---------------------------------------------------------------- */
+
+  var last = 0, acc = 0, STEP = 1000 / 60;
+
+  function frame(now) {
+    if (!last) last = now;
+    var delta = now - last;
+    last = now;
+    if (delta > 200) delta = STEP;
+    acc += delta;
+    var guard = 0;
+    while (acc >= STEP && guard < 5) {
+      update(1);
+      acc -= STEP;
+      guard++;
+    }
+    if (guard >= 5) acc = 0;
+    draw();
+    requestAnimationFrame(frame);
+  }
+
+  document.addEventListener('visibilitychange', function () { last = 0; acc = 0; });
+  window.addEventListener('resize', function () { fit(); draw(); });
+  window.addEventListener('orientationchange', function () { setTimeout(function () { fit(); draw(); }, 120); });
+
+  /* ---------------------------------------------------------------- *
+   * Debug hooks (used to smoke-test the game)
+   * ---------------------------------------------------------------- */
+
+  window.Meshoo = {
+    state: function () { return G.state; },
+    score: function () { return G.score; },
+    hi: function () { return G.hi; },
+    speed: function () { return G.speed; },
+    night: function () { return G.night; },
+    spriteReady: function () { return !!sprite; },
+    lineCount: function () { return G.lines.length; },
+    tremble: function () { return dino.tremble; },
+    dino: function () {
+      return { y: dino.y, vy: dino.vy, ducking: dino.ducking, onGround: dino.onGround, h: dino.h, x: dino.x, w: dino.w };
+    },
+    obstacles: function () {
+      return G.obstacles.map(function (o) { return { type: o.type, x: o.x, y: o.y, w: o.w, h: o.h }; });
+    },
+    start: start,
+    jump: jump,
+    duck: setDuck,
+    noCollide: function (on) { noCollide = !!on; },
+    tick: function (n) {
+      for (var i = 0; i < (n || 1); i++) update(1);
+      draw();
+    },
+    spawnCactus: function (x) {
+      G.obstacles.push({ type: 'cactus', x: (typeof x === 'number' ? x : W + 8), y: GROUND - 42, w: 16, h: 42, n: 1, big: false });
+    }
+  };
+
+  fit();
+  reset();
+  syncUI();
+  loadSprite();
+  draw();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

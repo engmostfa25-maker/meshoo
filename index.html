@@ -444,9 +444,18 @@
     }
 
     if (G.distance >= G.nextSpawn) {
-      spawn();
-      var gap = 170 + Math.random() * 150 + G.speed * 15;
-      G.nextSpawn = G.distance + gap;
+      // never let two obstacles sit closer than a visible gap, measured from the sprite width
+      var widest = Math.max(FOE_W, 44);
+      var minGap = widest * 2.4 + G.speed * 7;
+      var last = G.obstacles.length ? G.obstacles[G.obstacles.length - 1] : null;
+      var roomy = !last || (W - (last.x + last.w)) >= minGap;
+      var oneAtATime = G.score < 60 ? G.obstacles.length === 0 : true;
+      if (roomy && oneAtATime) {
+        spawn();
+        G.nextSpawn = G.distance + minGap + 30 + Math.random() * 90 + G.speed * 4;
+      } else {
+        G.nextSpawn = G.distance + 20;
+      }
     }
 
     var db = dinoBox();

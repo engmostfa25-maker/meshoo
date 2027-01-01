@@ -99,6 +99,11 @@
   var FOE_H = 64;          // obstacle height in world units (shorter than the runner)
   var FOE_RATIO = 0.7231;  // attack strip cell width / height
   var FOE_W = FOE_H * FOE_RATIO;
+  var FLY_H = 56;          // flying obstacle height in world units
+  var FLY_RATIO = 1.1792;  // fly-strip cell width / height
+  var FLY_W = FLY_H * FLY_RATIO;
+  var FLY_GAP = 50;        // clear space under him: a ducking runner fits, a jump does not
+  var FLY_FRAMES = 5;
   var CHAR_X = 32;
 
   var THEME = {
@@ -123,6 +128,7 @@
   var runStrip = null, runReady = false, runPhase = 0;
   var RUN_FRAMES = 6, FOE_FRAMES = 4;
   var foeStrip = null, foeStripNight = null;
+  var flyStrip = null, flyStripNight = null;
   function loadSprite() {
     var img = new Image();
     img.onload = function () { sprite = img; };
@@ -136,6 +142,8 @@
   function loadFoe() {
     var a = new Image(); a.onload = function () { foe = a; foeStrip = a; }; a.src = 'foe-strip.png';
     var b = new Image(); b.onload = function () { foeNight = b; foeStripNight = b; }; b.src = 'foe-strip-night.png';
+    var c1 = new Image(); c1.onload = function () { flyStrip = c1; }; c1.src = 'fly-strip.png';
+    var c2 = new Image(); c2.onload = function () { flyStripNight = c2; }; c2.src = 'fly-strip-night.png';
   }
 
   var G = {
@@ -343,9 +351,9 @@
   function spawn() {
     var r = Math.random();
     var o;
-    if (G.score > 130 && r < 0.3) {
-      var heights = [GROUND - 128, GROUND - 72, GROUND - 34];
-      o = { type: 'bird', x: W + 12, y: heights[(Math.random() * heights.length) | 0], w: 44, h: 28, flap: 0 };
+    // the flyer shows up after 180 points, and never while a ground obstacle is on screen
+    if (G.score >= 180 && G.obstacles.length === 0 && r < 0.45) {
+      o = { type: 'bird', x: W + 12, y: GROUND - FLY_GAP - FLY_H, w: FLY_W, h: FLY_H, flap: 0 };
     } else {
       o = { type: 'foe', x: W + 8, y: GROUND - FOE_H, w: FOE_W, h: FOE_H };
     }
@@ -353,7 +361,8 @@
   }
 
   function box(o) {
-    if (o.type === 'bird') return { x: o.x + 4, y: o.y + 6, w: o.w - 10, h: o.h - 12 };
+    // his body only, not the cape or the trailing legs
+    if (o.type === 'bird') return { x: o.x + o.w * 0.18, y: o.y + o.h * 0.18, w: o.w * 0.64, h: o.h * 0.64 };
     // only his body counts, not the stick, so the jump stays fair
     return { x: o.x + o.w * 0.30, y: o.y + 2, w: o.w * 0.42, h: o.h - 2 };
   }
@@ -578,24 +587,23 @@
   }
 
   function drawBird(o, th) {
-    ctx.fillStyle = th.ink;
-    var up = Math.sin(o.flap * 6) > 0;
-    var x = o.x, y = o.y;
-    rect(x + 12, y + 10, 22, 8);
-    rect(x + 32, y + 6, 10, 8);
-    rect(x + 40, y + 9, 5, 3);
-    rect(x + 6, y + 9, 8, 5);
-    if (up) {
-      rect(x + 14, y, 16, 8);
-      rect(x + 18, y + 6, 10, 5);
+    var strip = G.night ? (flyStripNight || flyStrip) : flyStrip;
+    var bob = Math.sin(o.flap * 0.9) * 2.6;
+    var tilt = Math.sin(o.flap * 0.9 + 0.6) * 0.07;
+    if (strip && strip.width) {
+      var cw = strip.width / FLY_FRAMES, ch = strip.height;
+      var f = Math.floor(G.time * (5 + G.speed * 0.3)) % FLY_FRAMES;
+      ctx.save();
+      ctx.translate(o.x + o.w / 2, o.y + o.h / 2 + bob);
+      ctx.rotate(tilt);
+      ctx.drawImage(strip, f * cw, 0, cw, ch, -o.w / 2, -o.h / 2, o.w, o.h);
+      ctx.restore();
     } else {
-      rect(x + 14, y + 16, 16, 8);
-      rect(x + 18, y + 12, 10, 5);
+      ctx.fillStyle = th.ink;
+      rect(o.x + o.w * 0.3, o.y + o.h * 0.3, o.w * 0.4, o.h * 0.4);
     }
-    ctx.fillStyle = th.bg;
-    rect(x + 36, y + 8, 2, 2);
-    ctx.fillStyle = th.ink;
   }
+
 
   function pad(n, len) {
     var s = String(n);
@@ -724,6 +732,7 @@
     spriteReady: function () { return !!sprite && runReady; },
     runFrame: function () { return Math.floor(runPhase) % RUN_FRAMES; },
     foeReady: function () { return !!(foeStrip && foeStripNight); },
+    flyReady: function () { return !!(flyStrip && flyStripNight); },
     lineCount: function () { return G.lines.length; },
     tremble: function () { return dino.tremble; },
     dino: function () {
@@ -742,6 +751,9 @@
     },
     spawnFoe: function (x) {
       G.obstacles.push({ type: 'foe', x: (typeof x === 'number' ? x : W + 8), y: GROUND - FOE_H, w: FOE_W, h: FOE_H });
+    },
+    spawnFly: function (x) {
+      G.obstacles.push({ type: 'bird', x: (typeof x === 'number' ? x : W + 12), y: GROUND - FLY_GAP - FLY_H, w: FLY_W, h: FLY_H, flap: 0 });
     }
   };
 
